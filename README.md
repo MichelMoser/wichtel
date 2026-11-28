@@ -22,7 +22,7 @@ GitHub Pages only serves static files, so the site keeps registrations in Fireba
 3. Open the **Rules** tab, paste the contents of [`firestore.rules`](firestore.rules), and click **Publish**.
 4. **Project settings** (gear icon) → **Your apps** → click the web icon `</>` and register the app (no hosting needed). Copy the `firebaseConfig` object.
 5. **Security → Authentication → Sign-in method → Email/Password**: turn on the first switch (not "Email link"). Direct link: `https://console.firebase.google.com/project/<project-id>/authentication/providers`.
-6. Paste it into [`config.js`](config.js) in place of `export const firebaseConfig = null;`, then commit and push.
+6. Paste the copied `firebaseConfig` into [`config.js`](config.js) in place of `export const firebaseConfig = null;`, then commit and push.
 
 The Firebase web config is meant to be public, so it's fine to commit it.
 
