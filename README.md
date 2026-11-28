@@ -4,12 +4,14 @@ A small Secret Santa ("Wichteln") site for the family, hosted for free on GitHub
 
 1. Create a round with a name, date, budget and message.
 2. Share the invite link in the family WhatsApp chat.
-3. Everyone registers with their name, email and an optional wish list.
-4. The organiser clicks **Lose ziehen** to draw. Each person opens the site and sees only who they give a present to.
+3. Everyone creates an account (email + password) and adds their name and an optional wish list.
+4. The organiser clicks **Lose ziehen** to draw. Each person logs in on any device and sees only who they give a present to.
 
 The organiser can also add exclusions (for example, couples don't draw each other), redraw, and notify everyone by WhatsApp or email.
 
-**Privacy:** Each person's draw result is encrypted in their browser with a key only they hold, in their personal link. Nobody can look up the assignments, including the organiser or anyone with database access.
+**Privacy:** Each person's draw result is encrypted with their own key. The key is stored in the database under their account and can only be read when logged in as that person. Other participants can't look up the assignments. The organiser's browser does see the full list for a moment while drawing.
+
+Email-link login (no password) isn't used: the free Spark plan sends only 5 such emails per day.
 
 ## One-time setup: Firebase (free, about 5 minutes)
 
@@ -19,7 +21,8 @@ GitHub Pages only serves static files, so the site keeps registrations in Fireba
 2. **Build → Firestore Database → Create database.** Pick the `eur3 (europe-west)` location and start in **production mode**.
 3. Open the **Rules** tab, paste the contents of [`firestore.rules`](firestore.rules), and click **Publish**.
 4. **Project settings** (gear icon) → **Your apps** → click the web icon `</>` and register the app (no hosting needed). Copy the `firebaseConfig` object.
-5. Paste it into [`config.js`](config.js) in place of `export const firebaseConfig = null;`, then commit and push.
+5. **Security → Authentication → Sign-in method → Email/Password**: turn on the first switch (not "Email link"). Direct link: `https://console.firebase.google.com/project/<project-id>/authentication/providers`.
+6. Paste it into [`config.js`](config.js) in place of `export const firebaseConfig = null;`, then commit and push.
 
 The Firebase web config is meant to be public, so it's fine to commit it.
 
