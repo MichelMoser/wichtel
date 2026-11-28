@@ -605,14 +605,14 @@ function adminHtml(g, members, drawn, match) {
             : `<a class="btn" href="${esc(mailLink({ bcc: emails.join(','), subject: `🎁 ${g.name}: Die Lose sind gezogen`, body: doneText }))}">Alle per E-Mail informieren</a>`}
         </div>
         ${confirmDraw
-          ? `<div class="confirm-box"><p>Neu auslosen macht alle bisherigen Lose ungültig. Wer schon nachgeschaut hat, bekommt eine neue Person.</p><div class="actions"><button class="btn danger" data-act="draw">Ja, neu auslosen</button><button class="btn ghost" data-act="cancel">Abbrechen</button></div></div>`
+          ? `<div class="confirm-box"><p>Neu auslosen macht alle bisherigen Lose ungültig. Wer schon nachgeschaut hat, bekommt eine neue Person.</p>${emailjsConfig ? `<label class="check" for="d-mail"><input type="checkbox" id="d-mail" checked> Allen ihr Los per E-Mail schicken <span class="opt">mit Name und Wunschzettel</span></label>` : ''}<div class="actions"><button class="btn danger" data-act="draw">Ja, neu auslosen</button><button class="btn ghost" data-act="cancel">Abbrechen</button></div></div>`
           : `<button class="link-btn" data-act="ask-redraw">Neu auslosen (z. B. weil jemand dazugekommen ist)</button>`}
         <button class="link-btn" data-act="reopen">Anmeldung wieder öffnen</button>`
       : `
         <p class="sub">${members.length < 3 ? `Es braucht mindestens 3 Personen. Noch ${3 - members.length}.` : 'Danach ist keine Anmeldung mehr möglich. Die Zuteilung ist für jede Person einzeln verschlüsselt.'}</p>
         ${S.confirm === 'draw-missing'
-          ? `<div class="confirm-box"><p>Noch nicht angemeldet: <strong>${missing.map((gu) => esc(gu.name)).join(', ')}</strong>. Wer jetzt fehlt, bekommt kein Los. Später dazunehmen geht nur mit einer neuen Auslosung für alle.</p><div class="actions"><button class="btn danger" data-act="draw">Trotzdem auslosen</button><button class="btn ghost" data-act="cancel">Abbrechen</button></div></div>`
-          : `<button class="btn primary" data-act="${missing.length ? 'ask-draw' : 'draw'}" ${members.length < 3 ? 'disabled' : ''}>Lose ziehen</button>`}`}
+          ? `<div class="confirm-box"><p>Noch nicht angemeldet: <strong>${missing.map((gu) => esc(gu.name)).join(', ')}</strong>. Wer jetzt fehlt, bekommt kein Los. Später dazunehmen geht nur mit einer neuen Auslosung für alle.</p>${emailjsConfig ? `<label class="check" for="d-mail"><input type="checkbox" id="d-mail" checked> Allen ihr Los per E-Mail schicken <span class="opt">mit Name und Wunschzettel</span></label>` : ''}<div class="actions"><button class="btn danger" data-act="draw">Trotzdem auslosen</button><button class="btn ghost" data-act="cancel">Abbrechen</button></div></div>`
+          : `${missing.length ? '' : `${emailjsConfig ? `<label class="check" for="d-mail"><input type="checkbox" id="d-mail" checked> Allen ihr Los per E-Mail schicken <span class="opt">mit Name und Wunschzettel</span></label>` : ''}`}<button class="btn primary" data-act="${missing.length ? 'ask-draw' : 'draw'}" ${members.length < 3 ? 'disabled' : ''}>Lose ziehen</button>`}`}
 
       <details id="d-admin" class="fold">
         <summary>Mein Admin-Link</summary>
@@ -695,9 +695,40 @@ async function draw() {
   if (!map) return toast('Mit diesen Ausschlüssen geht keine Auslosung auf. Entferne einen Ausschluss.', 'err');
   const results = {};
   for (const giver of ids) results[giver] = await sealFor(g.members[giver].pub, map[giver]);
+  const withMail = !!emailjsConfig && !!document.getElementById('d-mail')?.checked;
   S.confirm = null;
   await store.update(S.gid, { results, drawnAt: Date.now() });
-  toast('Die Lose sind gezogen.');
+  if (!withMail) return toast('Die Lose sind gezogen.');
+  // Die Zuteilung existiert nur jetzt in diesem Browser: direkt verschicken, nichts anzeigen
+  const givers = ids.filter((id) => g.members[id].email);
+  const failed = [];
+  for (const [i, giver] of givers.entries()) {
+    toast(`Die Lose sind gezogen. E-Mails werden verschickt… ${i + 1} von ${givers.length}`);
+    const m = g.members[giver];
+    const r = g.members[map[giver]];
+    const ok = await sendMail(m.email, m.name, `🎁 ${g.name}: Dein Wichtel`,
+      `Hallo ${m.name}
+
+Die Lose für „${g.name}“ sind gezogen. Du beschenkst:
+
+    ${r.name}
+
+` +
+      `Wunschzettel von ${r.name}: ${r.wish || 'noch keine Wünsche eingetragen'}
+` +
+      `${g.budget ? `Budget: CHF ${g.budget}
+` : ''}${g.date ? `Bescherung: ${fmtDate(g.date)}
+` : ''}` +
+      `
+Pssst, nicht verraten! Den aktuellen Wunschzettel findest du auch auf der Wichtel-Seite:
+${g.shortLink || groupLink(S.gid)}`);
+    if (!ok) failed.push(m.name);
+    if (i < givers.length - 1) await new Promise((res) => setTimeout(res, 1100)); // EmailJS: höchstens 1 Mail pro Sekunde
+  }
+  const noMail = ids.length - givers.length;
+  toast(failed.length
+    ? `${givers.length - failed.length} von ${givers.length} E-Mails verschickt. Nicht angekommen: ${failed.join(', ')}. Sie sehen ihr Los auf der Wichtel-Seite.`
+    : `Alle ${givers.length} E-Mails verschickt.${noMail ? ` ${noMail} ohne E-Mail sehen ihr Los nur auf der Seite.` : ''}`, failed.length ? 'err' : 'ok');
 }
 
 async function notifyAll() {

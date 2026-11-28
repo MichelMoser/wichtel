@@ -162,6 +162,8 @@ details > :not(summary) + :not(summary) { margin-top: .6rem; }
 .warn-text { color: var(--accent); }
 .switch { font-size: .92rem; color: var(--muted); }
 .switch .link-btn, .link-btn.inline-link { display: inline; padding: 0; font-size: inherit; }
+.check { display: flex; align-items: center; gap: .5rem; font-weight: 700; margin: 0; flex-wrap: wrap; }
+.check input { width: 1.2rem; height: 1.2rem; accent-color: var(--accent); }
 .field { display: flex; flex-direction: column; gap: .7rem; }
 .people li.pending { border-style: dashed; color: var(--muted); font-weight: 400; background: transparent; }
 .chips { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .4rem; }
