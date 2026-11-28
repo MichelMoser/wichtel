@@ -36,7 +36,7 @@ Without this, the site opens your own mail app (with everyone in BCC) and offers
 2. Create an **Email Template**:
    - To Email: `{{to_email}}`
    - Subject: `{{subject}}`
-   - Content: `{{message}}`
+   - Content: `{{{message_html}}}` (three braces, so line breaks are kept)
 3. Paste `publicKey` (Account → General), `serviceId` and `templateId` into `emailjsConfig` in `config.js`.
 
 ## Short link with Bitly

@@ -15,7 +15,7 @@ export const firebaseConfig = {
 // ─────────────────────────────────────────────────────────────────────────────
 // 2) EmailJS (optional) – verschickt automatisch E-Mails mit dem persönlichen Link.
 //    Ohne EmailJS öffnet die Seite stattdessen das eigene Mailprogramm.
-//    Die Vorlage braucht die Variablen {{to_email}}, {{to_name}}, {{subject}}, {{message}}.
+//    Die Vorlage braucht {{to_email}} als Empfänger, {{subject}} als Betreff und {{{message_html}}} als Inhalt.
 // ─────────────────────────────────────────────────────────────────────────────
 export const emailjsConfig = null;
 // export const emailjsConfig = {

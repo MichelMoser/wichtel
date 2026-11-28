@@ -81,7 +81,7 @@ async function sendMail(to_email, to_name, subject, message) {
         service_id: emailjsConfig.serviceId,
         template_id: emailjsConfig.templateId,
         user_id: emailjsConfig.publicKey,
-        template_params: { to_email, to_name, subject, message },
+        template_params: { to_email, to_name, subject, message, message_html: esc(message).replace(/\n/g, '<br>') },
       }),
     });
     return r.ok;
