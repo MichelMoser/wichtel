@@ -91,13 +91,13 @@ async function sendMail(to_email, to_name, subject, message, html) {
 const MAIL_NOTE = 'Schön, dass du dieses Jahr beim Wichteln dabei bist! Bei einigen von uns ist der persönliche Link zur Wichtel-Seite leider verloren gegangen. Darum haben wir die Lose nochmals neu gezogen, und du bekommst deinen Wichtel diesmal ganz einfach per E-Mail.';
 
 // E-Mail "Du beschenkst …": grosse Schrift, Name als Blickfang, Wunschzettel im Zettel-Look
-function drawMail(g, m, r, note) {
-  const link = g.shortLink || groupLink(S.gid);
+function drawMail(g, m, r, rid, note) {
+  const link = `${groupLink(S.gid)}#w=${rid}`;
   const facts = [g.budget && `Budget: CHF ${g.budget}`, g.date && `Bescherung: ${fmtDate(g.date)}`].filter(Boolean);
   const text = [
     `Hallo ${m.name}`, '', note, '', 'Du beschenkst:', '', `    ${r.name}`, '',
     `Wunschzettel von ${r.name}: ${r.wish || 'noch keine Wünsche eingetragen'}`,
-    ...facts, '', `Pssst, nicht verraten! Den aktuellen Wunschzettel findest du auf der Wichtel-Seite:\n${link}`,
+    ...facts, '', `Pssst, nicht verraten! Den aktuellen Wunschzettel von ${r.name} findest du jederzeit hier:\n${link}`,
     '', 'Frohe Weihnachten und viel Spass beim Schenken!',
   ].filter((l, i, a) => !(l === '' && a[i - 1] === '')).join('\n');
   const P = (inner, style = '') => `<p style="margin:0 0 18px;${style}">${inner}</p>`;
@@ -112,7 +112,7 @@ function drawMail(g, m, r, note) {
     <div style="font-size:18px;color:#2a1f12;">${r.wish ? nl2br(r.wish) : '<span style="color:#6b5a44;">Noch keine Wünsche eingetragen. Schau später auf der Wichtel-Seite nach.</span>'}</div>
   </div>
   ${facts.length ? P(facts.map(esc).join('<br>'), 'font-size:17px;') : ''}
-  ${P(`Pssst, nicht verraten! 🤫 Den aktuellen Wunschzettel findest du jederzeit auf der <a href="${esc(link)}" style="color:#b0173c;font-weight:bold;">Wichtel-Seite</a>.`)}
+  ${P(`Pssst, nicht verraten! 🤫 Den aktuellen Wunschzettel von ${esc(r.name)} findest du jederzeit <a href="${esc(link)}" style="color:#b0173c;font-weight:bold;">hier auf der Wichtel-Seite</a>.`)}
   ${P('Frohe Weihnachten und viel Spass beim Schenken! 🎄')}
 </div>`;
   return { text, html };
@@ -235,6 +235,7 @@ async function initGroup(id) {
   if (p && p.includes('.')) { const [mid, d] = p.split('.'); ls.set(`wichtel:me:${id}`, { mid, d }); }
   if (h.get('admin')) ls.set(`wichtel:admin:${id}`, h.get('admin'));
   S.fresh = h.get('neu') === '1';
+  S.wishFor = h.get('w');
   // Geheimnisse aus der Adresszeile entfernen, damit niemand versehentlich seinen Link weiterleitet
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 
@@ -284,7 +285,7 @@ async function resolveMe() {
           me = { mid, d: secret };
           x = pub.x;
           patch[`members.${mid}.pub`] = pub;
-          if (g.drawnAt) patch[`members.${mid}.relinkedAt`] = Date.now();
+          if (g.drawnAt && !g.mailedAt) patch[`members.${mid}.relinkedAt`] = Date.now();
         }
         if (m.uid !== u.uid) patch[`members.${mid}.uid`] = u.uid;
         S.synced = `${mid}:${x}`;
@@ -358,6 +359,7 @@ function renderGroup() {
       ${g.note ? `<p class="note">${nl2br(g.note)}</p>` : ''}
     </header>
     ${S.isAdmin && S.fresh ? freshHtml() : ''}
+    ${S.wishFor && g.members?.[S.wishFor] ? wishCardHtml(g.members[S.wishFor]) : ''}
     ${S.me ? `${S.showAuth && !S.user ? authHtml(drawn) : ''}${meHtml(g, drawn)}`
       : !S.authReady ? ''
       : !S.user ? authHtml(drawn)
@@ -368,6 +370,16 @@ function renderGroup() {
     <footer class="foot"><a href="${esc(BASE)}">Eigene Wichtelrunde erstellen</a></footer>
   `);
   syncJoin();
+}
+
+function wishCardHtml(r) {
+  return `
+    <section class="card wishcard">
+      <p class="eyebrow">Wunschzettel</p>
+      <h2>${esc(r.name)}</h2>
+      ${r.wish ? `<p>${nl2br(r.wish)}</p>` : '<p class="muted">Noch keine Wünsche eingetragen. Schau später nochmals vorbei.</p>'}
+      <p class="hint">Hier siehst du immer den aktuellen Stand.</p>
+    </section>`;
 }
 
 function freshHtml() {
@@ -414,7 +426,7 @@ function authHtml(drawn) {
       <h2>${signup ? (drawn ? 'Konto erstellen' : 'Mach mit') : 'Anmelden'}</h2>
       <p class="sub">${signup
         ? `Erstelle ein Konto mit deiner E-Mail und einem Passwort. Damit siehst du ${drawn ? 'dein Los' : 'nach der Auslosung dein Los'} auf jedem Handy und Computer.${Object.keys(S.g.members || {}).length ? ' Schon eingetragen? Nimm die gleiche E-Mail wie bei der Anmeldung.' : ''}`
-        : `Mit deiner E-Mail und deinem Passwort.${drawn ? ' Danach siehst du dein Los.' : ''}`}</p>
+        : `Mit deiner E-Mail und deinem Passwort.${drawn ? (S.g.mailedAt ? ' Danach kannst du deinen eigenen Wunschzettel bearbeiten. Deinen Wichtel hast du per E-Mail bekommen.' : ' Danach siehst du dein Los.') : ''}`}</p>
       <label for="a-email">E-Mail</label>
       <input id="a-email" name="email" type="email" required autocomplete="email" placeholder="name@beispiel.ch">
       <label for="a-pass">Passwort${signup ? ' <span class="opt">mindestens 6 Zeichen</span>' : ''}</label>
@@ -465,6 +477,8 @@ function meHtml(g, drawn) {
            ${g.budget ? `<p class="hint">Budget: CHF ${esc(g.budget)}${g.date ? ` · Bescherung ${esc(fmtDate(g.date))}` : ''}</p>` : ''}
          </div>`
       : `<button class="lot closed" data-act="reveal"><span class="fold">Dein Los</span><span class="tap">Antippen zum Aufdecken</span></button>`;
+  } else if (drawn && g.mailedAt) {
+    draw = `<div class="card warn"><p>Deinen Wichtel hast du per E-Mail bekommen. Schau in deinem Postfach nach „Dein Wichtel“, auch im Spam-Ordner.</p></div>`;
   } else if (drawn && m.relinkedAt > g.drawnAt) {
     draw = `<div class="card warn"><p>Dein Konto ist eingerichtet. Dein Los erscheint hier, sobald die Organisation neu ausgelost hat.</p></div>`;
   } else if (drawn && S.decryptErr) {
@@ -734,7 +748,7 @@ async function draw() {
   const withMail = !!emailjsConfig && !!document.getElementById('d-mail')?.checked;
   const note = document.getElementById('d-note')?.value.trim() ?? MAIL_NOTE;
   S.confirm = null;
-  await store.update(S.gid, { results, drawnAt: Date.now() });
+  await store.update(S.gid, { results, drawnAt: Date.now(), mailedAt: withMail ? Date.now() : null });
   if (!withMail) return toast('Die Lose sind gezogen.');
   // Die Zuteilung existiert nur jetzt in diesem Browser: direkt verschicken, nichts anzeigen
   const givers = ids.filter((id) => g.members[id].email);
@@ -743,7 +757,7 @@ async function draw() {
     toast(`Die Lose sind gezogen. E-Mails werden verschickt… ${i + 1} von ${givers.length}`);
     const m = g.members[giver];
     const r = g.members[map[giver]];
-    const mail = drawMail(g, m, r, note);
+    const mail = drawMail(g, m, r, map[giver], note);
     const ok = await sendMail(m.email, m.name, `🎁 ${g.name}: Dein Wichtel`, mail.text, mail.html);
     if (!ok) failed.push(m.name);
     if (i < givers.length - 1) await new Promise((res) => setTimeout(res, 1100)); // EmailJS: höchstens 1 Mail pro Sekunde
