@@ -34,6 +34,7 @@ async function firestoreStore(cfg) {
     },
     setKey: (uid, gid, data) => fs.setDoc(keyRef(uid, gid), data),
     DEL: fs.deleteField(),
+    union: (...vals) => fs.arrayUnion(...vals),
     async create(gid, data) {
       await fs.runTransaction(db, async (tx) => {
         if ((await tx.get(ref(gid))).exists()) throw new Error('exists');
@@ -49,6 +50,7 @@ async function firestoreStore(cfg) {
 
 function localStore() {
   const DEL = Symbol('delete');
+  const UNION = Symbol('union');
   const key = (gid) => `wichtel-demo:${gid}`;
   const listeners = new Map();
   const read = (gid) => {
@@ -82,6 +84,7 @@ function localStore() {
     getKey: async (uid, gid) => getJSON(`wichtel-demo:key:${uid}:${gid}`),
     setKey: async (uid, gid, data) => localStorage.setItem(`wichtel-demo:key:${uid}:${gid}`, JSON.stringify(data)),
     DEL,
+    union: (...vals) => ({ [UNION]: vals }),
     async create(gid, data) {
       if (read(gid)) throw new Error('exists');
       write(gid, data);
@@ -94,6 +97,7 @@ function localStore() {
         let o = data;
         for (const p of parts.slice(0, -1)) o = o[p] ??= {};
         if (val === DEL) delete o[parts.at(-1)];
+        else if (val?.[UNION]) o[parts.at(-1)] = [...(o[parts.at(-1)] || []), ...structuredClone(val[UNION])];
         else o[parts.at(-1)] = structuredClone(val);
       }
       write(gid, data);

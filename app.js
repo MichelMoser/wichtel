@@ -223,6 +223,7 @@ function refresh() {
       if (!S.g) return;
       await resolveMe();
       await decryptMine();
+      await helpRecover();
       renderGroup();
     })
     .catch((e) => toast(`Das hat nicht geklappt: ${e.message}`, 'err'));
@@ -298,7 +299,14 @@ async function resolveMe() {
   if (me) { S.showAuth = false; rememberGroup(S.gid, g.name); }
 }
 
+// Los verloren: Schlüssel wurde nach der Auslosung ersetzt (nur bei Auslosung ohne E-Mail)
+const recoverCount = (g, id) => Math.min((g.recover?.[id] || []).length, Object.keys(g.results || {}).length - 1);
+const recoverDone = (g, id) => recoverCount(g, id) >= Object.keys(g.results || {}).length - 1;
+const isLost = (g, id) => !!(g.drawnAt && !g.mailedAt && g.results?.[id] && g.members[id]?.relinkedAt > g.drawnAt);
+
 async function decryptMine() {
+  S.recovering = null;
+  if (S.me && isLost(S.g, S.me.mid)) return recoverMine();
   const box = S.me && S.g.results?.[S.me.mid];
   if (!box) { S.plain = null; S.plainCt = null; S.decryptErr = false; return; }
   if (S.plainCt === box.ct && S.plainD === S.me.d) return;
@@ -311,6 +319,41 @@ async function decryptMine() {
     S.decryptErr = true;
   }
   S.plainCt = box.ct;
+}
+
+// Wiederherstellung: Alle anderen schicken (verschlüsselt, ohne Absender) an die verlorene Person,
+// wen sie selbst beschenken. Jede Person wird genau einmal beschenkt – wer übrig bleibt, ist ihr Wichtel.
+async function recoverMine() {
+  const g = S.g;
+  const me = S.me;
+  const pub = g.members[me.mid].pub;
+  const taken = new Set();
+  for (const box of g.recover?.[me.mid] || []) {
+    try { taken.add(await openBox(box, pub, me.d)); } catch {} // Beiträge für einen älteren Schlüssel ignorieren
+  }
+  const ids = Object.keys(g.results);
+  const left = ids.filter((id) => id !== me.mid && !taken.has(id));
+  S.decryptErr = false;
+  if (left.length === 1 && g.members[left[0]]) {
+    S.plain = left[0];
+    S.plainCt = `rec:${g.drawnAt}:${pub.x}`;
+  } else {
+    S.plain = null;
+    S.plainCt = null;
+    S.recovering = { have: Math.min(taken.size, ids.length - 1), need: ids.length - 1 };
+  }
+}
+
+async function helpRecover() {
+  const g = S.g;
+  if (!S.me || !S.plain || isLost(g, S.me.mid)) return;
+  for (const id of Object.keys(g.results || {})) {
+    if (id === S.me.mid || !isLost(g, id)) continue;
+    const flag = `wichtel:helped:${S.gid}:${g.drawnAt}:${S.me.mid}:${id}:${g.members[id].pub.x}`;
+    if (ls.get(flag)) continue;
+    ls.set(flag, true);
+    await store.update(S.gid, { [`recover.${id}`]: store.union(await sealFor(g.members[id].pub, S.plain)) });
+  }
 }
 
 // Gästeliste ↔ Anmeldungen: zuerst über guestId, sonst über den gleichen Namen
@@ -480,7 +523,9 @@ function meHtml(g, drawn) {
   } else if (drawn && g.mailedAt) {
     draw = `<div class="card warn"><p>Deinen Wichtel hast du per E-Mail bekommen. Schau in deinem Postfach nach „Dein Wichtel“, auch im Spam-Ordner.</p></div>`;
   } else if (drawn && m.relinkedAt > g.drawnAt) {
-    draw = `<div class="card warn"><p>Dein Konto ist eingerichtet. Dein Los erscheint hier, sobald die Organisation neu ausgelost hat.</p></div>`;
+    draw = S.recovering
+      ? `<div class="card warn"><p><strong>Dein Los wird wiederhergestellt.</strong> ${S.recovering.have} von ${S.recovering.need} anderen haben die Wichtel-Seite schon geöffnet. Sobald alle anderen einmal auf der Seite waren, erscheint hier dein Wichtel. Nur du kannst ihn sehen.</p></div>`
+      : `<div class="card warn"><p>Dein Konto ist eingerichtet. Dein Los erscheint hier, sobald die Organisation neu ausgelost hat.</p></div>`;
   } else if (drawn && S.decryptErr) {
     draw = `<div class="card warn"><p>Dein Los liess sich nicht öffnen. Bitte die Organisation, neu auszulosen.</p></div>`;
   } else if (drawn) {
@@ -587,7 +632,7 @@ function participantRow(g, id, m, drawn) {
       ${drawn ? `<p class="warn-line">Die Lose sind schon gezogen. Das Los von ${esc(m.name)} lässt sich mit dem neuen Link erst nach einer <strong>neuen Auslosung</strong> öffnen. Dabei bekommen alle eine neue Person. Erstelle zuerst alle nötigen neuen Links und lose dann einmal neu aus.</p>` : ''}
       <div class="actions"><button class="btn primary" data-act="relink" data-mid="${id}">Neuen Link erstellen</button><button class="btn ghost" data-act="cancel">Abbrechen</button></div>
     </div>` : '';
-  return `<li><span class="who">${esc(m.name)}${own ? ' <small>(du)</small>' : ''}</span><span class="mail">${esc(m.email || 'ohne E-Mail')}${m.uid ? ' · mit Konto' : ''}${m.relinkedAt && g.drawnAt && m.relinkedAt > g.drawnAt ? ' · <strong class="warn-text">neuer Link, braucht neue Auslosung</strong>' : ''}</span>${actions}${confirm}</li>`;
+  return `<li><span class="who">${esc(m.name)}${own ? ' <small>(du)</small>' : ''}</span><span class="mail">${esc(m.email || 'ohne E-Mail')}${m.uid ? ' · mit Konto' : ''}${isLost(g, id) ? (recoverDone(g, id) ? ' · Los wiederhergestellt' : ` · <strong class="warn-text">Los wird wiederhergestellt (${recoverCount(g, id)} von ${Object.keys(g.results).length - 1})</strong>`) : ''}</span>${actions}${confirm}</li>`;
 }
 
 function adminHtml(g, members, drawn, match) {
@@ -641,7 +686,7 @@ function adminHtml(g, members, drawn, match) {
       <h3>${step('Auslosen')}</h3>
       ${drawn ? `
         <p class="ok-line">Ausgelost am ${new Date(g.drawnAt).toLocaleString('de-CH', { dateStyle: 'medium', timeStyle: 'short' })}. Alle können jetzt ihr Los öffnen.</p>
-        ${members.some(([, m]) => m.relinkedAt > g.drawnAt) ? `<p class="warn-line">Neue Links für ${members.filter(([, m]) => m.relinkedAt > g.drawnAt).map(([, m]) => esc(m.name)).join(', ')}. Diese Lose öffnen sich erst nach einer neuen Auslosung. Tippe unten auf <em>Neu auslosen</em>, sobald alle neuen Links erstellt sind.</p>` : ''}
+        ${members.some(([id]) => isLost(g, id) && !recoverDone(g, id)) ? `<p class="warn-line">Los wird wiederhergestellt für ${members.filter(([id]) => isLost(g, id) && !recoverDone(g, id)).map(([, m]) => esc(m.name)).join(', ')}. Bitte alle anderen, die Wichtel-Seite einmal zu öffnen, so wie sie ihr eigenes Los sehen (gleiches Handy oder mit Konto). Danach erscheint der Wichtel automatisch, nur für die betroffene Person. Eine neue Auslosung ist nicht nötig.</p>` : ''}
         <div class="actions">
           <a class="btn wa" href="${esc(waLink(doneText))}" target="_blank" rel="noopener">Per WhatsApp Bescheid geben</a>
           ${emailjsConfig
