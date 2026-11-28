@@ -17,9 +17,8 @@ export const firebaseConfig = {
 //    Ohne EmailJS öffnet die Seite stattdessen das eigene Mailprogramm.
 //    Die Vorlage braucht {{to_email}} als Empfänger, {{subject}} als Betreff und {{{message_html}}} als Inhalt.
 // ─────────────────────────────────────────────────────────────────────────────
-export const emailjsConfig = null;
-// export const emailjsConfig = {
-//   publicKey: '...',
-//   serviceId: 'service_...',
-//   templateId: 'template_...',
-// };
+export const emailjsConfig = {
+  publicKey: 'dWxZTfqW7H2_s73R6',
+  serviceId: 'service_r5wqikf',
+  templateId: 'template_p72msgp',
+};
