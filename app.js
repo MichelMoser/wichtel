@@ -28,8 +28,6 @@ const BASE = location.origin + location.pathname;
 const groupLink = (gid) => `${BASE}?g=${gid}`;
 const personalLink = (gid, me) => `${groupLink(gid)}#p=${me.mid}.${me.d}`;
 const adminLink = (gid, key) => `${groupLink(gid)}#admin=${key}`;
-// Ohne EmailJS bekommt niemand eine Anmelde-Mail – dann auf den gespeicherten Link verweisen
-const LINK_FROM = emailjsConfig ? ' aus der Anmelde-Mail' : ', den du bei der Anmeldung gespeichert hast';
 const waLink = (text) => `https://wa.me/?text=${encodeURIComponent(text)}`;
 const mailLink = ({ to = '', bcc = '', subject, body }) =>
   `mailto:${encodeURIComponent(to)}?${bcc ? `bcc=${bcc.split(',').map(encodeURIComponent).join(',')}&` : ''}subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
@@ -185,7 +183,20 @@ async function createGroup(form) {
 }
 
 // ── Wichtelrunde ────────────────────────────────────────────────────────────
-const S = { gid: null, g: null, me: null, adminKey: null, isAdmin: false, plain: null, plainCt: null, decryptErr: false, fresh: false, justJoined: false, confirm: null };
+const S = { gid: null, g: null, me: null, user: null, authReady: false, authMode: 'signup', showAuth: false, synced: null, adminKey: null, isAdmin: false, plain: null, plainCt: null, plainD: null, decryptErr: false, fresh: false, confirm: null };
+
+// Alles, was vom Konto und von der Runde abhängt, nacheinander abarbeiten (sonst entstehen doppelte Schlüssel)
+let chain = Promise.resolve();
+function refresh() {
+  chain = chain
+    .then(async () => {
+      if (!S.g) return;
+      await resolveMe();
+      await decryptMine();
+      renderGroup();
+    })
+    .catch((e) => toast(`Das hat nicht geklappt: ${e.message}`, 'err'));
+}
 
 async function initGroup(id) {
   S.gid = id;
@@ -197,26 +208,70 @@ async function initGroup(id) {
   // Geheimnisse aus der Adresszeile entfernen, damit niemand versehentlich seinen Link weiterleitet
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 
-  S.me = ls.get(`wichtel:me:${id}`);
   S.adminKey = ls.get(`wichtel:admin:${id}`);
+  S.authMode = ls.get('wichtel:hasAccount') ? 'login' : 'signup';
+  store.auth.onChange((u) => {
+    S.user = u;
+    S.authReady = true;
+    if (u) ls.set('wichtel:hasAccount', true);
+    refresh();
+  });
   paint(`${demoBanner(store)}<p class="loading">Wichtelrunde wird geladen…</p>`);
 
   store.watch(id, async (g, err) => {
     if (err) return paint(`<section class="card"><h2>Verbindung fehlgeschlagen</h2><p>${esc(err.message)}</p></section>`);
     if (!g) return paint(`${demoBanner(store)}<section class="card"><h2>Diese Wichtelrunde gibt es nicht</h2><p>Prüfe den Link oder frag die Person, die dich eingeladen hat.</p><a class="btn" href="${esc(BASE)}">Eigene Runde erstellen</a></section>`);
     S.g = g;
-    if (S.me && !g.members?.[S.me.mid]) { ls.del(`wichtel:me:${id}`); S.me = null; }
     S.isAdmin = !!S.adminKey && (await sha256(S.adminKey)) === g.adminHash;
-    if (S.me || S.isAdmin) rememberGroup(id, g.name);
-    await decryptMine();
-    renderGroup();
+    if (S.isAdmin) rememberGroup(id, g.name);
+    refresh();
   });
+}
+
+// Wer bin ich in dieser Runde? Mit Konto: Eintrag mit meiner uid bzw. E-Mail, Schlüssel aus keys/{uid}.
+// Ohne Konto: alter persönlicher Link, der in diesem Browser gespeichert ist.
+async function resolveMe() {
+  const g = S.g;
+  const u = S.user;
+  let me = ls.get(`wichtel:me:${S.gid}`);
+  if (me && !g.members?.[me.mid]) { ls.del(`wichtel:me:${S.gid}`); me = null; }
+  if (u) {
+    const entries = Object.entries(g.members || {});
+    const hit = entries.find(([, m]) => m.uid === u.uid) || entries.find(([, m]) => !m.uid && m.email === u.email);
+    if (!hit) me = null;
+    else {
+      const [mid, m] = hit;
+      if (S.synced !== `${mid}:${m.pub.x}`) {
+        const patch = {};
+        let x = m.pub.x;
+        const k = await store.getKey(u.uid, S.gid);
+        if (k && k.mid === mid && k.x === x) me = { mid, d: k.d };
+        else if (!k && me?.mid === mid) await store.setKey(u.uid, S.gid, { mid, d: me.d, x }); // alten Link ins Konto übernehmen
+        else {
+          // Kein passender Schlüssel (Link verloren): neuen erzeugen. Nach der Auslosung braucht es dann eine neue Auslosung.
+          const { pub, secret } = await newKeyPair();
+          await store.setKey(u.uid, S.gid, { mid, d: secret, x: pub.x });
+          me = { mid, d: secret };
+          x = pub.x;
+          patch[`members.${mid}.pub`] = pub;
+          if (g.drawnAt) patch[`members.${mid}.relinkedAt`] = Date.now();
+        }
+        if (m.uid !== u.uid) patch[`members.${mid}.uid`] = u.uid;
+        S.synced = `${mid}:${x}`;
+        ls.set(`wichtel:me:${S.gid}`, me);
+        if (Object.keys(patch).length) await store.update(S.gid, patch);
+      }
+    }
+  }
+  S.me = me;
+  if (me) { S.showAuth = false; rememberGroup(S.gid, g.name); }
 }
 
 async function decryptMine() {
   const box = S.me && S.g.results?.[S.me.mid];
   if (!box) { S.plain = null; S.plainCt = null; S.decryptErr = false; return; }
-  if (S.plainCt === box.ct) return;
+  if (S.plainCt === box.ct && S.plainD === S.me.d) return;
+  S.plainD = S.me.d;
   try {
     S.plain = await openBox(box, S.g.members[S.me.mid].pub, S.me.d);
     S.decryptErr = false;
@@ -273,7 +328,11 @@ function renderGroup() {
       ${g.note ? `<p class="note">${nl2br(g.note)}</p>` : ''}
     </header>
     ${S.isAdmin && S.fresh ? freshHtml() : ''}
-    ${S.me ? meHtml(g, drawn) : drawn ? lateHtml() : joinHtml(g, match)}
+    ${S.me ? `${S.showAuth && !S.user ? authHtml(drawn) : ''}${meHtml(g, drawn)}`
+      : !S.authReady ? ''
+      : !S.user ? authHtml(drawn)
+      : drawn ? notInRoundHtml()
+      : joinHtml(g, match)}
     ${membersHtml(g, members, match)}
     ${S.isAdmin ? adminHtml(g, members, drawn, match) : ''}
     <footer class="foot"><a href="${esc(BASE)}">Eigene Wichtelrunde erstellen</a></footer>
@@ -297,8 +356,8 @@ function joinHtml(g, match) {
   const open = guests.filter((gu) => !match[gu.id]);
   return `
     <form class="card" data-form="join" autocomplete="on">
-      <h2>Mach mit</h2>
-      <p class="sub">Trag dich ein. Nach der Auslosung erfährst du hier, wen du beschenkst.</p>
+      <h2>Trag dich ein</h2>
+      <p class="sub">Nach der Auslosung erfährst du hier, wen du beschenkst.</p>
       ${guests.length ? `
       <label for="j-guest">Wer bist du?</label>
       <select id="j-guest" name="guest">
@@ -310,8 +369,7 @@ function joinHtml(g, match) {
         <label for="j-name">Dein Name</label>
         <input id="j-name" name="who" maxlength="40" autocomplete="given-name" placeholder="Vorname">
       </div>
-      <label for="j-email">E-Mail</label>
-      <input id="j-email" name="email" type="email" required autocomplete="email" placeholder="name@beispiel.ch">
+      <p class="hint">Angemeldet als <strong>${esc(S.user.email)}</strong></p>
       <label for="j-wish">Dein Wunschzettel <span class="opt">optional</span></label>
       <textarea id="j-wish" name="wish" rows="3" maxlength="800" placeholder="Bücher von Martin Suter, warme Socken (Grösse 39), etwas Selbstgemachtes"></textarea>
       <p class="hint">Den Wunschzettel sieht nur die Person, die dich zieht. Du kannst ihn später noch ändern.</p>
@@ -319,13 +377,31 @@ function joinHtml(g, match) {
     </form>`;
 }
 
-function lateHtml() {
+function authHtml(drawn) {
+  const signup = S.authMode === 'signup';
+  return `
+    <form class="card" data-form="auth" autocomplete="on">
+      <h2>${signup ? (drawn ? 'Konto erstellen' : 'Mach mit') : 'Anmelden'}</h2>
+      <p class="sub">${signup
+        ? `Erstelle ein Konto mit deiner E-Mail und einem Passwort. Damit siehst du ${drawn ? 'dein Los' : 'nach der Auslosung dein Los'} auf jedem Handy und Computer.${Object.keys(S.g.members || {}).length ? ' Schon eingetragen? Nimm die gleiche E-Mail wie bei der Anmeldung.' : ''}`
+        : `Mit deiner E-Mail und deinem Passwort.${drawn ? ' Danach siehst du dein Los.' : ''}`}</p>
+      <label for="a-email">E-Mail</label>
+      <input id="a-email" name="email" type="email" required autocomplete="email" placeholder="name@beispiel.ch">
+      <label for="a-pass">Passwort${signup ? ' <span class="opt">mindestens 6 Zeichen</span>' : ''}</label>
+      <input id="a-pass" name="password" type="password" required minlength="6" autocomplete="${signup ? 'new-password' : 'current-password'}">
+      <button class="btn primary" type="submit">${signup ? 'Konto erstellen' : 'Anmelden'}</button>
+      <p class="switch">${signup
+        ? 'Schon ein Konto? <button type="button" class="link-btn" data-act="auth-mode" data-mode="login">Anmelden</button>'
+        : 'Neu hier? <button type="button" class="link-btn" data-act="auth-mode" data-mode="signup">Konto erstellen</button> · <button type="button" class="link-btn" data-act="reset-pw">Passwort vergessen?</button>'}</p>
+    </form>`;
+}
+
+function notInRoundHtml() {
   return `
     <section class="card">
       <h2>Die Lose sind schon gezogen</h2>
-      <p>Wenn du dich angemeldet hast, öffne deinen <strong>persönlichen Link</strong>${LINK_FROM}. Auf diesem Gerät ist keine Anmeldung gespeichert.</p>
-      <p class="hint">Tipp: Öffne den Link im gleichen Browser wie bei der Anmeldung. Aus WhatsApp heraus öffnet sich oft ein anderer Browser. Tippe dann auf „Im Browser öffnen“ oder kopiere den Link nach Safari bzw. Chrome.</p>
-      <p class="hint">Link verloren? Melde dich bei der Person, die die Runde organisiert. Sie kann dir einen neuen Link schicken.</p>
+      <p>Mit <strong>${esc(S.user.email)}</strong> ist in dieser Runde niemand eingetragen. Wenn du dich mit einer anderen E-Mail eingetragen hast, melde dich damit an.</p>
+      <button class="btn" data-act="logout">Abmelden</button>
     </section>`;
 }
 
@@ -359,8 +435,10 @@ function meHtml(g, drawn) {
            ${g.budget ? `<p class="hint">Budget: CHF ${esc(g.budget)}${g.date ? ` · Bescherung ${esc(fmtDate(g.date))}` : ''}</p>` : ''}
          </div>`
       : `<button class="lot closed" data-act="reveal"><span class="fold">Dein Los</span><span class="tap">Antippen zum Aufdecken</span></button>`;
+  } else if (drawn && m.relinkedAt > g.drawnAt) {
+    draw = `<div class="card warn"><p>Dein Konto ist eingerichtet. Dein Los erscheint hier, sobald die Organisation neu ausgelost hat.</p></div>`;
   } else if (drawn && S.decryptErr) {
-    draw = `<div class="card warn"><p>Dein Los liess sich auf diesem Gerät nicht öffnen. Öffne deinen persönlichen Link${LINK_FROM}.</p></div>`;
+    draw = `<div class="card warn"><p>Dein Los liess sich nicht öffnen. Bitte die Organisation, neu auszulosen.</p></div>`;
   } else if (drawn) {
     draw = `<div class="card warn"><p>Du hast dich nach der Auslosung angemeldet. Bitte die Organisatorin oder den Organisator, nochmals auszulosen.</p></div>`;
   }
@@ -368,16 +446,18 @@ function meHtml(g, drawn) {
     <section class="card me">
       <div class="me-head">
         <h2>${drawn ? `Hallo ${esc(m.name)}` : `Du bist dabei, ${esc(m.name)}`}</h2>
-        <button class="link-btn" data-act="logout">Nicht ${esc(m.name)}?</button>
+        <button class="link-btn" data-act="logout">${S.user ? 'Abmelden' : `Nicht ${esc(m.name)}?`}</button>
       </div>
+      ${S.user ? `<p class="hint">Angemeldet als ${esc(S.user.email)}</p>` : ''}
       ${drawn ? draw : `<p class="waiting">Die Lose sind noch nicht gezogen. Du bekommst Bescheid, sobald es so weit ist.</p>`}
-      ${S.justJoined ? personalLinkHtml(g, S.me, true) : ''}
       <form data-form="wish" class="wish-form">
         <label for="w-wish">Dein Wunschzettel</label>
         <textarea id="w-wish" name="wish" rows="3" maxlength="800" placeholder="Was würde dich freuen?">${esc(m.wish || '')}</textarea>
         <button class="btn" type="submit">Wunschzettel speichern</button>
       </form>
-      ${S.justJoined ? '' : personalLinkHtml(g, S.me, false)}
+      ${S.user ? '' : `
+      <p class="hint">Tipp: <button class="link-btn inline-link" data-act="want-account">Konto mit deiner E-Mail erstellen</button>, dann siehst du dein Los auf jedem Gerät, ohne Link.</p>
+      ${personalLinkHtml(g, S.me, false)}`}
     </section>`;
 }
 
@@ -453,7 +533,7 @@ function participantRow(g, id, m, drawn) {
     const text = link && `Hallo ${m.name}, hier ist dein persönlicher Wichtel-Link für „${g.name}“ (nicht weitergeben). Dort siehst du${drawn ? '' : ' nach der Auslosung'}, wen du beschenkst:\n${link}`;
     actions = `<span class="row-actions">
       ${link ? `<button class="link-btn" data-act="copy" data-text="${esc(link)}">Link kopieren</button><a class="link-btn" href="${esc(waLink(text))}" target="_blank" rel="noopener">Per WhatsApp</a>` : ''}
-      ${own ? '' : `<button class="link-btn" data-act="ask-relink" data-mid="${id}">Neuer Link</button>`}
+      ${own || m.uid ? '' : `<button class="link-btn" data-act="ask-relink" data-mid="${id}">Neuer Link</button>`}
       ${drawn ? '' : `<button class="link-btn" data-act="ask-remove" data-mid="${id}" aria-label="${esc(m.name)} entfernen">Entfernen</button>`}
     </span>`;
   }
@@ -463,13 +543,13 @@ function participantRow(g, id, m, drawn) {
       ${drawn ? `<p class="warn-line">Die Lose sind schon gezogen. Das Los von ${esc(m.name)} lässt sich mit dem neuen Link erst nach einer <strong>neuen Auslosung</strong> öffnen. Dabei bekommen alle eine neue Person. Erstelle zuerst alle nötigen neuen Links und lose dann einmal neu aus.</p>` : ''}
       <div class="actions"><button class="btn primary" data-act="relink" data-mid="${id}">Neuen Link erstellen</button><button class="btn ghost" data-act="cancel">Abbrechen</button></div>
     </div>` : '';
-  return `<li><span class="who">${esc(m.name)}${own ? ' <small>(du)</small>' : ''}</span><span class="mail">${esc(m.email || 'ohne E-Mail')}${m.relinkedAt && g.drawnAt && m.relinkedAt > g.drawnAt ? ' · <strong class="warn-text">neuer Link, braucht neue Auslosung</strong>' : ''}</span>${actions}${confirm}</li>`;
+  return `<li><span class="who">${esc(m.name)}${own ? ' <small>(du)</small>' : ''}</span><span class="mail">${esc(m.email || 'ohne E-Mail')}${m.uid ? ' · mit Konto' : ''}${m.relinkedAt && g.drawnAt && m.relinkedAt > g.drawnAt ? ' · <strong class="warn-text">neuer Link, braucht neue Auslosung</strong>' : ''}</span>${actions}${confirm}</li>`;
 }
 
 function adminHtml(g, members, drawn, match) {
   const invite = g.shortLink || groupLink(S.gid);
-  const inviteText = `🎁 Wichteln: ${g.name}\n${g.date ? `Bescherung: ${fmtDate(g.date)}\n` : ''}${g.budget ? `Budget: CHF ${g.budget}\n` : ''}\nMelde dich hier mit deiner E-Mail an. Nach der Auslosung siehst du, wen du beschenkst:\n${invite}`;
-  const doneText = `🎁 ${g.name}: Die Lose sind gezogen!\nÖffne diese Seite auf dem Handy, mit dem du dich angemeldet hast, oder deinen persönlichen Link${LINK_FROM}:\n${invite}`;
+  const inviteText = `🎁 Wichteln: ${g.name}\n${g.date ? `Bescherung: ${fmtDate(g.date)}\n` : ''}${g.budget ? `Budget: CHF ${g.budget}\n` : ''}\nErstelle hier mit deiner E-Mail ein Konto und trag dich ein. Nach der Auslosung siehst du, wen du beschenkst:\n${invite}`;
+  const doneText = `🎁 ${g.name}: Die Lose sind gezogen!\nMelde dich mit deiner E-Mail und deinem Passwort an, dann siehst du, wen du beschenkst. Noch kein Konto? Erstelle eines mit der E-Mail, mit der du dich eingetragen hast:\n${invite}`;
   const name = (id) => esc(g.members[id]?.name ?? '?');
   const excl = (g.exclusions || []).filter(([a, b]) => g.members[a] && g.members[b]);
   const opts = members.map(([id, m]) => `<option value="${id}">${esc(m.name)}</option>`).join('');
@@ -555,32 +635,56 @@ async function join(form) {
     name = gu.name;
     guestId = gu.id;
   }
-  const email = f.email.value.trim().toLowerCase();
+  const u = S.user;
+  const email = u.email;
   const wish = f.wish.value.trim();
   if (!name) return toast('Bitte gib deinen Namen ein.', 'err');
-  if (!isEmail(email)) return toast('Diese E-Mail-Adresse sieht nicht richtig aus.', 'err');
   if (S.g.drawnAt) return toast('Die Lose sind schon gezogen.', 'err');
-  if (Object.values(S.g.members).some((m) => m.email === email))
-    return toast(`Diese E-Mail ist schon angemeldet. Öffne deinen persönlichen Link${LINK_FROM}.`, 'err');
+  if (Object.values(S.g.members).some((m) => m.email === email)) return toast('Mit dieser E-Mail ist schon jemand eingetragen.', 'err');
   form.querySelector('button[type=submit]').disabled = true;
   const { pub, secret } = await newKeyPair();
   const mid = rand(10);
   try {
-    await store.update(S.gid, { [`members.${mid}`]: { name, email, wish, pub, joinedAt: Date.now(), guestId } });
+    await store.setKey(u.uid, S.gid, { mid, d: secret, x: pub.x });
+    S.synced = `${mid}:${pub.x}`;
+    ls.set(`wichtel:me:${S.gid}`, { mid, d: secret });
+    await store.update(S.gid, { [`members.${mid}`]: { name, email, wish, pub, joinedAt: Date.now(), guestId, uid: u.uid } });
   } catch (e) {
     form.querySelector('button[type=submit]').disabled = false;
-    return toast(`Anmeldung fehlgeschlagen: ${e.message}`, 'err');
+    return toast(`Eintragen fehlgeschlagen: ${e.message}`, 'err');
   }
-  S.me = { mid, d: secret };
-  S.justJoined = true;
-  ls.set(`wichtel:me:${S.gid}`, S.me);
-  rememberGroup(S.gid, S.g.name);
-  renderGroup();
-  const link = personalLink(S.gid, S.me);
-  const sent = await sendMail(email, name, `Du bist dabei: ${S.g.name}`,
-    `Hallo ${name}\n\nDu bist für „${S.g.name}“ angemeldet.${S.g.date ? `\nBescherung: ${fmtDate(S.g.date)}` : ''}${S.g.budget ? `\nBudget: CHF ${S.g.budget}` : ''}\n\nDein persönlicher Link (nicht weitergeben). Nach der Auslosung siehst du dort, wen du beschenkst:\n${link}`);
-  toast(sent ? 'Angemeldet. Dein persönlicher Link ist unterwegs in dein Postfach.' : 'Angemeldet. Speichere jetzt deinen persönlichen Link.');
-  document.querySelector('.keep')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  toast(`Du bist dabei, ${name}.`);
+}
+
+const AUTH_ERRORS = {
+  'auth/email-already-in-use': 'Für diese E-Mail gibt es schon ein Konto. Melde dich mit deinem Passwort an.',
+  'auth/invalid-credential': 'E-Mail oder Passwort stimmt nicht.',
+  'auth/wrong-password': 'E-Mail oder Passwort stimmt nicht.',
+  'auth/user-not-found': 'E-Mail oder Passwort stimmt nicht.',
+  'auth/invalid-email': 'Diese E-Mail-Adresse sieht nicht richtig aus.',
+  'auth/weak-password': 'Das Passwort braucht mindestens 6 Zeichen.',
+  'auth/missing-password': 'Bitte gib ein Passwort ein.',
+  'auth/too-many-requests': 'Zu viele Versuche. Warte ein paar Minuten und versuche es nochmals.',
+  'auth/network-request-failed': 'Keine Verbindung. Prüfe dein Internet.',
+  'auth/operation-not-allowed': 'Die Anmeldung mit E-Mail ist in Firebase noch nicht eingeschaltet.',
+  'auth/configuration-not-found': 'Die Anmeldung mit E-Mail ist in Firebase noch nicht eingeschaltet.',
+};
+const authError = (e) => AUTH_ERRORS[e.code] || `Das hat nicht geklappt: ${e.message}`;
+
+async function authSubmit(form) {
+  const email = form.elements.email.value.trim().toLowerCase();
+  const pw = form.elements.password.value;
+  if (!isEmail(email)) return toast('Diese E-Mail-Adresse sieht nicht richtig aus.', 'err');
+  const btn = form.querySelector('button[type=submit]');
+  btn.disabled = true;
+  try {
+    if (S.authMode === 'signup') await store.auth.signUp(email, pw);
+    else await store.auth.signIn(email, pw);
+  } catch (e) {
+    btn.disabled = false;
+    if (e.code === 'auth/email-already-in-use') { S.authMode = 'login'; renderGroup(); }
+    toast(authError(e), 'err');
+  }
 }
 
 async function draw() {
@@ -603,7 +707,7 @@ async function notifyAll() {
   const all = Object.values(g.members).filter((m) => m.email);
   for (const m of all) {
     if (await sendMail(m.email, m.name, `🎁 ${g.name}: Die Lose sind gezogen`,
-      `Hallo ${m.name}\n\nDie Lose für „${g.name}“ sind gezogen. Öffne deinen persönlichen Link aus der Anmelde-Mail, um zu sehen, wen du beschenkst. Auf dem Gerät, mit dem du dich angemeldet hast, geht auch dieser Link:\n${invite}`)) ok++;
+      `Hallo ${m.name}\n\nDie Lose für „${g.name}“ sind gezogen. Melde dich mit deiner E-Mail an, um zu sehen, wen du beschenkst:\n${invite}`)) ok++;
   }
   toast(`${ok} von ${all.length} E-Mails verschickt.`, ok === all.length ? 'ok' : 'err');
 }
@@ -616,7 +720,22 @@ async function copy(text) {
 const actions = {
   copy: (el) => copy(el.dataset.text),
   reveal: () => { ls.set(`wichtel:seen:${S.gid}:${S.plainCt}`, true); renderGroup(); },
-  logout: () => { ls.del(`wichtel:me:${S.gid}`); S.me = null; S.justJoined = false; renderGroup(); },
+  logout: async () => {
+    ls.del(`wichtel:me:${S.gid}`);
+    S.me = null;
+    S.synced = null;
+    S.authMode = 'login';
+    if (S.user) await store.auth.signOut();
+    else renderGroup();
+  },
+  'auth-mode': (el) => { S.authMode = el.dataset.mode; renderGroup(); document.getElementById('a-email')?.focus(); },
+  'want-account': () => { S.authMode = 'signup'; S.showAuth = true; renderGroup(); document.getElementById('a-email')?.focus(); },
+  'reset-pw': async () => {
+    const email = document.getElementById('a-email')?.value.trim().toLowerCase();
+    if (!isEmail(email || '')) return toast('Gib oben zuerst deine E-Mail ein.', 'err');
+    try { await store.auth.reset(email); toast(`Falls es für ${email} ein Konto gibt, ist eine E-Mail zum Zurücksetzen unterwegs. Schau auch im Spam-Ordner.`); }
+    catch (e) { toast(authError(e), 'err'); }
+  },
   'dismiss-fresh': () => { S.fresh = false; renderGroup(); },
   'ask-remove': (el) => { S.confirm = `rm:${el.dataset.mid}`; renderGroup(); },
   'ask-relink': (el) => { S.confirm = `relink:${el.dataset.mid}`; renderGroup(); },
@@ -663,6 +782,7 @@ const actions = {
 const forms = {
   create: createGroup,
   join,
+  auth: authSubmit,
   wish: async (form) => {
     await store.update(S.gid, { [`members.${S.me.mid}.wish`]: form.elements.wish.value.trim() });
     toast('Wunschzettel gespeichert.');

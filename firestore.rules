@@ -16,6 +16,10 @@ service cloud.firestore {
                     && request.resource.data.members.size() <= 100;
       allow delete: if false;
     }
+    // Geheimer Schlüssel pro Person und Runde: nur mit dem eigenen Konto lesbar
+    match /keys/{uid}/rounds/{gid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
     match /{document=**} {
       allow read, write: if false;
     }
