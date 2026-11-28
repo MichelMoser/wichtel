@@ -19,6 +19,6 @@ export const firebaseConfig = {
 // ─────────────────────────────────────────────────────────────────────────────
 export const emailjsConfig = {
   publicKey: 'dWxZTfqW7H2_s73R6',
-  serviceId: 'service_r5wqikf',
+  serviceId: 'service_v3iuxjn',
   templateId: 'template_p72msgp',
 };
